@@ -2,7 +2,7 @@
 
 ## Reproducible checks
 
-Use Node.js 22.18+ and installed Google Chrome:
+Use a [supported Node.js version](../README.md#prerequisites-and-installation) and installed Google Chrome:
 
 ```sh
 npm ci

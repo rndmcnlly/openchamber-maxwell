@@ -2,13 +2,14 @@ import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { validGuidanceText, type Guidance } from './guidance.ts';
+import type { RouterHTTPClient, RouterOptions } from 'tinfoil';
 
 export const ROUTING_MODEL = 'decision-large';
 export const MANAGEMENT_MODEL = 'deepseek-v4-1-flash';
 export const EXPLANATION_MODEL = 'deepseek-v4-1-flash';
 export type RoutingSession = { id: string; title: string; directory: string; projectId?: string; slot: number };
 export type ContextMessage = { id?: string; sessionId: string; role: string; text: string; createdAt: number };
-type SecureTransport = { ready(): Promise<void>; getVerificationDocument(): { securityVerified: boolean } | Promise<{ securityVerified: boolean }>; fetch(path: string, init: RequestInit): Promise<Response> };
+type SecureTransport = Pick<RouterHTTPClient, 'baseURL' | 'currentVerification' | 'fetch' | 'close'>;
 type HistoryReader = (sessions: RoutingSession[]) => Promise<ContextMessage[]>;
 export class RouterError extends Error {
   status: number;
@@ -120,7 +121,7 @@ export function interpretProposals(payload: any, sessions: RoutingSession[], pro
   });
 }
 
-export async function createTinfoilRouter(options: { configFile: string; history: HistoryReader; secureFactory?: () => SecureTransport; guidance?: () => Promise<Guidance> }) {
+export async function createTinfoilRouter(options: { configFile: string; history: HistoryReader; secureFactory?: (settings: RouterOptions) => Promise<SecureTransport>; guidance?: () => Promise<Guidance> }) {
   const readGuidance = options.guidance ?? (async () => ({ revision: 0, text: '' }));
   async function assertCurrent(guidance: Guidance) {
     if ((await readGuidance()).revision !== guidance.revision) {
@@ -141,7 +142,9 @@ export async function createTinfoilRouter(options: { configFile: string; history
     await mkdir(dirname(options.configFile), { recursive: true, mode: 0o700 });
     await writeFile(`${options.configFile}.tmp`, JSON.stringify(config), { mode: 0o600 });
     await rename(`${options.configFile}.tmp`, options.configFile);
+    const previous = secure;
     secure = undefined;
+    await previous?.then(c => c.close(), () => undefined);
   }
   async function apiKey() {
     try {
@@ -152,9 +155,14 @@ export async function createTinfoilRouter(options: { configFile: string; history
   }
   async function client() {
     secure ??= (async () => {
-      const c = options.secureFactory ? options.secureFactory() : new (await import('tinfoil')).SecureClient({ transport: 'ehbp' });
-      await c.ready();
-      if (!(await c.getVerificationDocument()).securityVerified) throw new Error('Unverified transport');
+      // Maxwell uses a direct Tinfoil key. Discovery verifies the router before
+      // create resolves; the bound fetch re-verifies after expiry or rotation.
+      const create = options.secureFactory ?? (await import('tinfoil')).RouterHTTPClient.create;
+      const c = await create({ transport: { kind: 'ehbp' }, signal: AbortSignal.timeout(30000) });
+      if (!c.currentVerification()) {
+        await c.close();
+        throw new Error('Unverified transport');
+      }
       return c;
     })();
     return secure;
@@ -163,7 +171,7 @@ export async function createTinfoilRouter(options: { configFile: string; history
     const key = await apiKey();
     try {
       const c = await client();
-      const response = await c.fetch(path, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+      const response = await c.fetch(new URL(path, c.baseURL), { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
       if (!response.ok) throw new Error();
       return await response.json();
     } catch { throw new RouterError(502, 'Verified Tinfoil inference unavailable; no fallback attempted'); }
@@ -184,7 +192,7 @@ export async function createTinfoilRouter(options: { configFile: string; history
     async status() {
       let configured = false;
       try { await apiKey(); configured = true; } catch { /* Do not expose key paths or contents. */ }
-      return { configured, routingModel: ROUTING_MODEL, managementModel: MANAGEMENT_MODEL, transport: 'attested-ehbp', verified: secure ? await secure.then(() => true, () => false) : false };
+      return { configured, routingModel: ROUTING_MODEL, managementModel: MANAGEMENT_MODEL, transport: 'attested-ehbp', verified: secure ? await secure.then(c => Boolean(c.currentVerification()), () => false) : false };
     },
     async recommend(body: any) {
       const started = Date.now();

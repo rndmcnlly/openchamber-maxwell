@@ -14,12 +14,24 @@ async function setup(t, fetch, { verified = true, failReady = false, history = [
   const keyFile = join(dir, 'key');
   await writeFile(keyFile, 'tk_synthetic_fixture_not_a_real_key');
   let readyCalls = 0, historyCalls = 0;
-  const router = await createTinfoilRouter({ configFile: join(dir, 'router.json'), guidance, history: async () => { historyCalls++; return history; }, secureFactory: () => ({
-    async ready() { readyCalls++; if (failReady) throw new Error('Attestation failed'); },
-    async getVerificationDocument() { return { securityVerified: verified }; }, fetch,
-  }) });
+  const router = await createTinfoilRouter({ configFile: join(dir, 'router.json'), guidance, history: async () => { historyCalls++; return history; }, secureFactory: async settings => {
+    readyCalls++;
+    assert.deepEqual(settings.transport, { kind: 'ehbp' });
+    assert.ok(settings.signal instanceof AbortSignal);
+    if (failReady) throw new Error('Attestation failed');
+    return {
+      baseURL: 'https://router.example/',
+      currentVerification: () => verified ? { verifiedFacts: {} } : undefined,
+      async close() { verified = false; },
+      fetch(url, init) {
+        assert.equal(url.origin, 'https://router.example');
+        assert.equal(init.headers.authorization, 'Bearer tk_synthetic_fixture_not_a_real_key');
+        return fetch(url.pathname, init);
+      },
+    };
+  } });
   await router.configure({ keyFile });
-  return { router, counts: () => ({ readyCalls, historyCalls }) };
+  return { router, expire: () => { verified = false; }, counts: () => ({ readyCalls, historyCalls }) };
 }
 const json = body => new Response(JSON.stringify(body));
 
@@ -194,6 +206,16 @@ test('low confidence, ambiguity and explicit none abstain; stale/unknown IDs fai
   assert.throws(() => interpretDecision(malformed, sessions), /probabilities/);
 });
 
+test('status reports only a current verification, without starting discovery', async t => {
+  const { router, expire, counts } = await setup(t, async () => json(decision()));
+  assert.equal((await router.status()).verified, false);
+  await router.recommend({ revision: 0, sessions, draft: 'hello' });
+  assert.equal((await router.status()).verified, true);
+  expire();
+  assert.equal((await router.status()).verified, false);
+  assert.equal(counts().readyCalls, 1);
+});
+
 test('attestation failures never call inference or attempt an alternate transport/model', async t => {
   for (const security of [{ verified: false }, { failReady: true }]) {
     let calls = 0;
@@ -201,6 +223,30 @@ test('attestation failures never call inference or attempt an alternate transpor
     await assert.rejects(router.recommend({ revision: 0, sessions, draft: 'hello' }), /no fallback/);
     assert.equal(calls, 0);
   }
+});
+
+test('real SDK: failed V3 discovery and enclave attestation never send a draft or key', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'maxwell-v3-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const keyFile = join(dir, 'key');
+  await writeFile(keyFile, 'tk_synthetic_fixture_not_a_real_key');
+  const router = await createTinfoilRouter({ configFile: join(dir, 'router.json'), history: async () => [] });
+  await router.configure({ keyFile });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    requests.push(new Request(input, init));
+    throw new Error('offline');
+  });
+  await assert.rejects(router.recommend({ revision: 0, sessions, draft: 'synthetic draft' }), /no fallback/);
+  assert.deepEqual([...new Set(requests.map(r => new URL(r.url).pathname))],
+    ['/router-attestation', '/.well-known/tinfoil-attestation']);
+  for (const req of requests) {
+    assert.equal(req.method, 'GET');
+    assert.equal(req.headers.has('authorization'), false);
+    assert.equal(req.body, null);
+    assert.ok(new URL(req.url).searchParams.has('nonce'));
+  }
+  assert.equal((await router.status()).verified, false);
 });
 
 test('revision and slot identity are validated before inference; blank draft makes no request', async t => {

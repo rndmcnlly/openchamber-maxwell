@@ -6,7 +6,7 @@ dispatching never copies mixed scrollback into a destination prompt.
 
 ## Build, test, and install
 
-Use Node.js **22.18+** and npm. Browser tests
+Use a [supported Node.js version](../README.md#prerequisites-and-installation) and npm. Browser tests
 use installed Google Chrome by default; `PLAYWRIGHT_CHANNEL` selects another
 installed Playwright-supported channel, such as `msedge`.
 

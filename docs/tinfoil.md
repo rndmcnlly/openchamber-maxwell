@@ -1,9 +1,11 @@
 # Trusted inference
 
-Maxwell pins `tinfoil@1.3.0` and uses `SecureClient({transport:'ehbp'})`.
-It awaits `ready()` and requires `securityVerified:true` before transmitting
-inference input. There is no raw-HTTPS inference fallback, alternate provider or
-model, or automatic inference retry. Failed initialization stays failed until
+Maxwell pins `tinfoil@2.1.0` and awaits
+`RouterHTTPClient.create({transport: {kind: 'ehbp'}})` for direct Tinfoil access.
+The SDK verifies V3 attestation locally before returning a client. Maxwell checks
+for a current report and sends inference only through that client's encrypted
+`fetch`. There is no raw-HTTPS inference fallback, alternate provider or
+model, or application-level inference retry. Failed initialization stays failed until
 router configuration resets the client or the service restarts.
 
 | Purpose | Exact model | Endpoint |
@@ -28,7 +30,9 @@ host-managed environment does not inherit it. A configured file takes precedence
 GET/POST `/router` returns `{configured,routingModel,managementModel,
 transport:'attested-ehbp',verified}` without the key or its path. `configured`
 means a regular credential can be read, not that quota/network access works.
-`verified` reflects SDK initialization. Host connection readiness is separate.
+`verified` reflects `currentVerification()` without triggering network traffic.
+An expired verification reads false until the next request re-verifies.
+Host connection readiness is separate.
 
 ## Input and authority
 
@@ -141,17 +145,18 @@ Validated proposals still require human action and are never action receipts.
 
 ## Attestation and cache limits
 
-The SDK manages a stable random `user_cache_secret` in
-`~/.tinfoil/user_cache_secret`. Maxwell neither logs it nor derives it from an API
+The SDK generates a random `user_cache_secret` in memory for the lifetime of
+the service process. Maxwell neither logs it nor derives it from an API
 key, and does not regenerate it per request. Documented automatic caching covers
 eligible chat-completions calls, not Decisions: no decision-prefix cache hits are
 claimed. Multi-user hosting would require distinct stable secrets and a genuine
 user boundary, which this single-user process does not provide.
 
-The pinned JavaScript verifier checks AMD SEV-SNP attestation, code provenance,
-measurement match, and key binding. Official documentation notes it lacks Go V3
-freshness, revocation, and Intel TDX checks. `verified:true` is not a freshness
-bound or complete rollback-resistance guarantee.
+Discovery contacts `atc.tinfoil.sh/router-attestation` directly. The verifier
+checks the nonce-bound document against the SDK's default router trust and policy.
+If discovery uses `inference.tinfoil.sh`, that router must also pass verification.
+The SDK contacts the chosen enclave directly to refresh attestation and binds
+requests to its verified key. Maxwell sends no Tinfoil credential to BayLeaf.
 
 References: [JavaScript SDK](https://docs.tinfoil.sh/sdk/javascript-sdk),
 [decision outputs](https://docs.tinfoil.sh/guides/decision-outputs), and

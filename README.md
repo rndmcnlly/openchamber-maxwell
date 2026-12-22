@@ -122,7 +122,7 @@ These are observations, not user-study findings. See
   (explanations and management). Maxwell verifies Tinfoil attestation and has no
   fallback provider. Using your own trusted provider or models requires code
   changes, not just a different API key.
-- Node.js **22.18+**.
+- Node.js **22.23.4+ (22.x), 24.22.1+ (24.x), or 26.12.1+**.
 
 Clone this repository, then run inside the project folder:
 
